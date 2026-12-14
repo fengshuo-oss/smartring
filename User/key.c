@@ -1,107 +1,127 @@
 #include "key.h"
 
 /*
- * 按键状态结构：
- *   last_raw     上一次读取的原始电平
- *   stable       消抖后的稳定电平
- *   prev_stable  上一次的稳定电平（用于边沿判断）
- *   debounce     消抖计数器
+ * 按键事件标志：EXTI 中断里置位，主循环读取后清零。
+ * volatile 保证在中断与主循环之间的可见性。
  */
-typedef struct
-{
-    uint8_t  last_raw;
-    uint8_t  stable;
-    uint8_t  prev_stable;
-    uint16_t debounce;
-} KeyState_t;
+static volatile uint8_t  s_key1_event = 0U;
+static volatile uint8_t  s_key2_event = 0U;
 
-static KeyState_t s_key1 = {0U, 0U, 0U, 0U};
-static KeyState_t s_key2 = {0U, 0U, 0U, 0U};
-
-static volatile uint8_t s_key1_event = 0U;
-static volatile uint8_t s_key2_event = 0U;
+/* 上一次有效按键的时间戳（ms），用于非阻塞消抖 */
+static volatile uint32_t s_key1_last_tick = 0U;
+static volatile uint32_t s_key2_last_tick = 0U;
 
 /**
-  * @brief  初始化按键状态，避免上电时误判为按下
+  * @brief  配置 EXTI 线路：PA0 -> Line0，PC13 -> Line13，上升沿触发
   */
-static void Key_InitState(KeyState_t *key, GPIO_TypeDef *port, uint16_t pin)
+static void KEY_EXTI_Init(void)
 {
-    key->last_raw = (GPIO_ReadInputDataBit(port, pin) == Bit_SET) ? 1U : 0U;
-    key->stable = key->last_raw;
-    key->prev_stable = key->last_raw;
-    key->debounce = KEY_DEBOUNCE_MS;
+    EXTI_InitTypeDef EXTI_InitStructure;
+
+    /* 把 GPIO 引脚映射到 EXTI 线路（AFIO 时钟在 KEY_Init 中已开启） */
+    GPIO_EXTILineConfig(KEY1_EXTI_PORT, KEY1_EXTI_PIN);
+    GPIO_EXTILineConfig(KEY2_EXTI_PORT, KEY2_EXTI_PIN);
+
+    EXTI_InitStructure.EXTI_Line    = KEY1_EXTI_LINE | KEY2_EXTI_LINE;
+    EXTI_InitStructure.EXTI_Mode    = EXTI_Mode_Interrupt;
+    EXTI_InitStructure.EXTI_Trigger = EXTI_Trigger_Rising;   /* 按下为高电平 */
+    EXTI_InitStructure.EXTI_LineCmd = ENABLE;
+    EXTI_Init(&EXTI_InitStructure);
 }
 
 /**
-  * @brief  读取按键状态，返回 1 表示检测到一个新的按下事件（上升沿）
+  * @brief  配置 NVIC：使能 EXTI0 与 EXTI15_10 两个中断通道
   */
-static uint8_t Key_ReadEdge(KeyState_t *key, GPIO_TypeDef *port, uint16_t pin)
+static void KEY_NVIC_Init(void)
 {
-    uint8_t raw;
-    uint8_t pressed = 0U;
+    NVIC_InitTypeDef NVIC_InitStructure;
 
-    raw = (GPIO_ReadInputDataBit(port, pin) == Bit_SET) ? 1U : 0U;
+    /* 优先级分组在 main.c 系统初始化阶段统一配置（2 位抢占 + 2 位响应） */
 
-    if (raw != key->last_raw)
-    {
-        key->last_raw = raw;
-        key->debounce = 0U;
-    }
-    else if (key->debounce < KEY_DEBOUNCE_MS)
-    {
-        key->debounce++;
-        if (key->debounce >= KEY_DEBOUNCE_MS)
-        {
-            key->stable = raw;
-            if ((key->stable == 1U) && (key->prev_stable == 0U))
-            {
-                pressed = 1U;
-            }
-            key->prev_stable = key->stable;
-        }
-    }
+    NVIC_InitStructure.NVIC_IRQChannelPreemptionPriority = 0x01;
+    NVIC_InitStructure.NVIC_IRQChannelCmd                = ENABLE;
 
-    return pressed;
+    NVIC_InitStructure.NVIC_IRQChannel = KEY1_EXTI_IRQ;
+    NVIC_InitStructure.NVIC_IRQChannelSubPriority = 0x01;
+    NVIC_Init(&NVIC_InitStructure);
+
+    NVIC_InitStructure.NVIC_IRQChannel = KEY2_EXTI_IRQ;
+    NVIC_InitStructure.NVIC_IRQChannelSubPriority = 0x02;
+    NVIC_Init(&NVIC_InitStructure);
 }
 
 /**
-  * @brief  初始化两个按键 GPIO（浮空输入，外部已下拉）
+  * @brief  初始化按键：GPIO + AFIO + EXTI + NVIC
+  * @note   需在 SysTick_Config() 之后调用，因为中断消抖用到 1ms 系统时基
   */
 void KEY_Init(void)
 {
     GPIO_InitTypeDef GPIO_InitStructure;
 
-    RCC_APB2PeriphClockCmd(KEY1_CLK | KEY2_CLK, ENABLE);
+    /* GPIO 与 AFIO 时钟，AFIO 用于 EXTI 线路映射 */
+    RCC_APB2PeriphClockCmd(KEY1_CLK | KEY2_CLK | RCC_APB2Periph_AFIO, ENABLE);
 
-    /* K1 / K2：外部电路已下拉到 GND，按下接 3V3，配置浮空输入 */
-    GPIO_InitStructure.GPIO_Pin   = KEY1_PIN;
+    /* 外部已有 4.7K 下拉，配置浮空输入即可 */
     GPIO_InitStructure.GPIO_Mode  = GPIO_Mode_IN_FLOATING;
     GPIO_InitStructure.GPIO_Speed = GPIO_Speed_2MHz;
+
+    GPIO_InitStructure.GPIO_Pin = KEY1_PIN;
     GPIO_Init(KEY1_PORT, &GPIO_InitStructure);
 
     GPIO_InitStructure.GPIO_Pin = KEY2_PIN;
     GPIO_Init(KEY2_PORT, &GPIO_InitStructure);
 
-    Key_InitState(&s_key1, KEY1_PORT, KEY1_PIN);
-    Key_InitState(&s_key2, KEY2_PORT, KEY2_PIN);
+    KEY_EXTI_Init();
+    KEY_NVIC_Init();
+
+    /* 清掉配置阶段残留的挂起位，避免一上电就误进中断 */
+    EXTI_ClearITPendingBit(KEY1_EXTI_LINE);
+    EXTI_ClearITPendingBit(KEY2_EXTI_LINE);
 
     s_key1_event = 0U;
     s_key2_event = 0U;
+    s_key1_last_tick = Board_GetTick();
+    s_key2_last_tick = s_key1_last_tick;
 }
 
 /**
-  * @brief  按键扫描，需在主循环中持续调用
+  * @brief  K1 外部中断服务函数：PA0 -> EXTI_Line0 -> EXTI0_IRQn
   */
-void KEY_Process(void)
+void EXTI0_IRQHandler(void)
 {
-    if (Key_ReadEdge(&s_key1, KEY1_PORT, KEY1_PIN) != 0U)
-    {
-        s_key1_event = 1U;
-    }
+    uint32_t now;
 
-    if (Key_ReadEdge(&s_key2, KEY2_PORT, KEY2_PIN) != 0U)
+    if (EXTI_GetITStatus(KEY1_EXTI_LINE) != RESET)
     {
-        s_key2_event = 1U;
+        now = Board_GetTick();
+        /* 20ms 内的重复沿视为按键抖动，忽略 */
+        if ((uint32_t)(now - s_key1_last_tick) >= KEY_DEBOUNCE_MS)
+        {
+            s_key1_last_tick = now;
+            s_key1_event = 1U;
+        }
+        /* 必须清挂起位，否则会反复进入中断 */
+        EXTI_ClearITPendingBit(KEY1_EXTI_LINE);
+    }
+}
+
+/**
+  * @brief  K2 外部中断服务函数：PC13 -> EXTI_Line13 -> EXTI15_10_IRQn
+  * @note   EXTI_Line10 ~ Line15 共用这个中断向量，这里只处理 Line13
+  */
+void EXTI15_10_IRQHandler(void)
+{
+    uint32_t now;
+
+    if (EXTI_GetITStatus(KEY2_EXTI_LINE) != RESET)
+    {
+        now = Board_GetTick();
+        if ((uint32_t)(now - s_key2_last_tick) >= KEY_DEBOUNCE_MS)
+        {
+            s_key2_last_tick = now;
+            s_key2_event = 1U;
+        }
+        EXTI_ClearITPendingBit(KEY2_EXTI_LINE);
     }
 }
 

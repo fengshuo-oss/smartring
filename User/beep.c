@@ -5,28 +5,8 @@
 #define BEEP_GPIO_CLK     RCC_APB2Periph_GPIOA
 #define BEEP_GPIO_PIN     GPIO_Pin_8
 
-/*
- * SOS 节拍表：偶数下标为“响”，奇数下标为“停”，单位为 ms。
- * S(三短) -> O(三长) -> S(三短)，最后一项 0 表示播放结束。
- */
-static const uint16_t s_sos_timing[18] =
-{
-    BEEP_DOT_MS,       BEEP_INTRA_GAP_MS,
-    BEEP_DOT_MS,       BEEP_INTRA_GAP_MS,
-    BEEP_DOT_MS,       BEEP_CHAR_GAP_MS,
-
-    BEEP_DASH_MS,      BEEP_INTRA_GAP_MS,
-    BEEP_DASH_MS,      BEEP_INTRA_GAP_MS,
-    BEEP_DASH_MS,      BEEP_CHAR_GAP_MS,
-
-    BEEP_DOT_MS,       BEEP_INTRA_GAP_MS,
-    BEEP_DOT_MS,       BEEP_INTRA_GAP_MS,
-    BEEP_DOT_MS,       0U
-};
-
-static volatile uint8_t s_beep_enable   = 0U;
-static uint8_t          s_event_index   = 0U;
-static uint32_t         s_event_start   = 0U;
+/* 蜂鸣器开关状态：1 = 长响，0 = 静音 */
+static volatile uint8_t s_beep_enable = 0U;
 
 /**
   * @brief  蜂鸣器底层：响（PA8 输出高电平）
@@ -45,7 +25,7 @@ static void BEEP_Hardware_Off(void)
 }
 
 /**
-  * @brief  初始化蜂鸣器 GPIO
+  * @brief  初始化蜂鸣器 GPIO，上电默认静音
   */
 void BEEP_Init(void)
 {
@@ -58,14 +38,13 @@ void BEEP_Init(void)
     GPIO_InitStructure.GPIO_Speed = GPIO_Speed_2MHz;
     GPIO_Init(BEEP_GPIO_PORT, &GPIO_InitStructure);
 
-    BEEP_Hardware_Off();           /* 上电默认静音，避免误响 */
+    BEEP_Hardware_Off();
     s_beep_enable = 0U;
-    s_event_index = 0U;
 }
 
 /**
-  * @brief  设置蜂鸣器状态
-  * @param  state: 1 = 播放一遍 SOS；0 = 立即静音
+  * @brief  设置蜂鸣器开关（长响 / 静音）
+  * @param  state: 1 = 持续响；0 = 静音
   */
 void BEEP_Set(uint8_t state)
 {
@@ -77,14 +56,12 @@ void BEEP_Set(uint8_t state)
     else
     {
         s_beep_enable = 1U;
-        s_event_index = 0U;
-        s_event_start = Board_GetTick();
-        BEEP_Hardware_On();        /* 从第一个短音开始 */
+        BEEP_Hardware_On();
     }
 }
 
 /**
-  * @brief  读取当前蜂鸣器使能状态
+  * @brief  读取当前蜂鸣器开关状态
   */
 uint8_t BEEP_GetState(void)
 {
@@ -92,38 +69,9 @@ uint8_t BEEP_GetState(void)
 }
 
 /**
-  * @brief  蜂鸣器节奏处理，需在主循环中持续调用
-  * @note   非阻塞状态机：播放一遍 SOS 后自动停止并静音
+  * @brief  翻转蜂鸣器开关：按一次响，再按一次停
   */
-void BEEP_Process(void)
+void BEEP_Toggle(void)
 {
-    uint32_t now;
-
-    if (s_beep_enable == 0U)
-    {
-        BEEP_Hardware_Off();
-        return;
-    }
-
-    now = Board_GetTick();
-
-    if ((uint32_t)(now - s_event_start) < s_sos_timing[s_event_index])
-    {
-        return;                    /* 当前节拍还未结束 */
-    }
-
-    s_event_index++;
-    if (s_event_index >= 18U)
-    {
-        s_beep_enable = 0U;
-        BEEP_Hardware_Off();       /* 一遍播放完毕 */
-        return;
-    }
-
-    if ((s_event_index & 1U) == 0U)
-        BEEP_Hardware_On();        /* 偶数下标：响 */
-    else
-        BEEP_Hardware_Off();       /* 奇数下标：停 */
-
-    s_event_start = now;
+    BEEP_Set((s_beep_enable == 0U) ? 1U : 0U);
 }
