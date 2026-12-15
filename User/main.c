@@ -17,16 +17,19 @@
   *   串口：USART1_TX=PA9，USART1_RX=PA10，板载 CH340G，115200 8N1
   *
   * 功能：
-  *   K1：按一次启动 RGB LED 七色循环，再按一次停止并熄灭。
+  *   K1：按一次启动 RGB LED 精确 500ms 亮灭循环
+  *       （红亮 500ms -> 全灭 500ms -> 绿亮 500ms -> 全灭 500ms ->
+  *         蓝亮 500ms -> 全灭 500ms，循环往复），再按一次停止并熄灭。
   *   K2：按一次蜂鸣器长响，再按一次停止。
   *   按键动作后通过串口向上位机反馈当前状态。
   *
-  * 串口命令（115200 8N1）：
-  *   '1' 或 'L'：翻转 LED；'2' 或 'B'：翻转蜂鸣器；'?'：打印帮助。
-  *   命令执行后同样回显反馈。
+ * 串口命令（115200 8N1）：
+ *   '1'：LED 亮（启动 500ms 红绿蓝循环）；'2'：LED 灭（停止并熄灭）；
+ *   '3'：蜂鸣器响；'4'：蜂鸣器灭；'?'：打印帮助。
+ *   命令执行后同样回显反馈。
   *
   * 按键已改为 EXTI 外部中断（NVIC）方式，中断函数在 key.c，主循环读事件标志。
-  * LED 七色循环用 1ms 时基 + 非阻塞状态机，主循环不会被延时卡住。
+  * LED 500ms 亮灭循环基于 SysTick 1ms 时基 + 非阻塞状态机，主循环不会被延时卡住。
   */
 
 /* ---------------- 1ms 系统时基 ---------------- */
@@ -55,29 +58,35 @@ static void USART_CommandProcess(char cmd)
 {
     switch (cmd)
     {
-        case '1':
-        case 'L':
-        case 'l':
-            LED_ToggleRun();
-            USART1_SendString(LED_IsRunning() ? "[CMD] LED: RUN\r\n"
-                                              : "[CMD] LED: OFF\r\n");
+        case '1':                       /* 灯亮：启动 500ms 红绿蓝循环 */
+            LED_Start();
+            USART1_SendString("[CMD] LED: ON\r\n");
             break;
 
-        case '2':
-        case 'B':
-        case 'b':
-            BEEP_Toggle();
-            USART1_SendString(BEEP_GetState() ? "[CMD] BEEP: ON\r\n"
-                                              : "[CMD] BEEP: OFF\r\n");
+        case '2':                       /* 灯灭：停止循环并熄灭 */
+            LED_Stop();
+            USART1_SendString("[CMD] LED: OFF\r\n");
+            break;
+
+        case '3':                       /* 蜂鸣器响 */
+            BEEP_Set(1U);
+            USART1_SendString("[CMD] BEEP: ON\r\n");
+            break;
+
+        case '4':                       /* 蜂鸣器灭 */
+            BEEP_Set(0U);
+            USART1_SendString("[CMD] BEEP: OFF\r\n");
             break;
 
         case '?':
         case 'h':
         case 'H':
             USART1_SendString("===== Help =====\r\n"
-                              "1/L : toggle LED\r\n"
-                              "2/B : toggle BEEP\r\n"
-                              "?   : show this help\r\n");
+                              "1 : LED ON\r\n"
+                              "2 : LED OFF\r\n"
+                              "3 : BEEP ON\r\n"
+                              "4 : BEEP OFF\r\n"
+                              "? : show this help\r\n");
             break;
 
         default:
@@ -96,7 +105,10 @@ int main(void)
     /* 配置中断优先级分组：2 位抢占优先级 + 2 位响应优先级（全局只配一次） */
     NVIC_PriorityGroupConfig(NVIC_PriorityGroup_2);
 
-    /* 配置 SysTick 为 1ms 中断，作为本工程的系统时基 */
+    /* 配置 SysTick 为 1ms 中断，作为精确 500ms 计时的系统时基
+     * 72MHz 主频下重装值为 72000-1，中断每 1ms 一次；
+     * LED 模块累计 500 个 tick 即为精准 500ms。
+     */
     SysTick_Config(SystemCoreClock / 1000U);
 
     /* 初始化各功能模块 */
@@ -106,8 +118,8 @@ int main(void)
     USART1_Init(USART1_BAUDRATE);
 
     USART1_SendString("\r\n===== Fire Guide Board Ready =====\r\n"
-                      "K1: LED  K2: BEEP\r\n"
-                      "Serial: 1/L=LED  2/B=BEEP  ?=help\r\n");
+                      "K1: LED (500ms R/off/G/off/B/off)  K2: BEEP\r\n"
+                      "Serial: 1=LED ON  2=LED OFF  3=BEEP ON  4=BEEP OFF  ?=help\r\n");
 
     while (1)
     {

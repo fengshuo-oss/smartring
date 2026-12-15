@@ -8,24 +8,29 @@
 #define LED_B_PIN      GPIO_Pin_1
 #define LED_PINS       (LED_R_PIN | LED_G_PIN | LED_B_PIN)
 
-/* 7 种颜色：红、绿、蓝分量，1 = 点亮，0 = 熄灭 */
-static const uint8_t s_led_colors[7][3] =
+/*
+ * 红绿蓝亮灭序列：每个状态持续 500ms
+ *   红亮 -> 全灭 -> 绿亮 -> 全灭 -> 蓝亮 -> 全灭 -> 循环
+ * 数组元素：红、绿、蓝分量，1 = 点亮，0 = 熄灭
+ */
+static const uint8_t s_led_states[6][3] =
 {
-    {0U, 1U, 0U},   /* 绿 */
-    {1U, 0U, 0U},   /* 红 */
-    {0U, 0U, 1U},   /* 蓝 */
-    {1U, 1U, 0U},   /* 黄：红 + 绿 */
-    {0U, 1U, 1U},   /* 青：绿 + 蓝 */
-    {1U, 0U, 1U},   /* 品红：红 + 蓝 */
-    {1U, 1U, 1U}    /* 白：红 + 绿 + 蓝 */
+    {1U, 0U, 0U},   /* 红亮 */
+    {0U, 0U, 0U},   /* 全灭 */
+    {0U, 1U, 0U},   /* 绿亮 */
+    {0U, 0U, 0U},   /* 全灭 */
+    {0U, 0U, 1U},   /* 蓝亮 */
+    {0U, 0U, 0U}    /* 全灭 */
 };
 
+#define LED_STATE_COUNT  (sizeof(s_led_states) / sizeof(s_led_states[0]))
+
 static uint8_t  s_led_running = 0U;
-static uint8_t  s_color_index = 0U;
+static uint8_t  s_state_index = 0U;
 static uint32_t s_last_change = 0U;
 
 /**
-  * @brief  设置 RGB 灯颜色（低电平点亮）
+  * @brief  设置 RGB 灯颜色（共阳，低电平点亮）
   */
 void LED_SetColor(uint8_t red, uint8_t green, uint8_t blue)
 {
@@ -70,26 +75,45 @@ void LED_Init(void)
     LED_Off();
 
     s_led_running = 0U;
-    s_color_index = 0U;
+    s_state_index = 0U;
     s_last_change = 0U;
 }
 
 /**
-  * @brief  K1：启动 / 停止 LED 七色循环
+  * @brief  启动 500ms 红绿蓝亮灭循环（串口 '1'）
+  */
+void LED_Start(void)
+{
+    s_led_running = 1U;
+    s_state_index = 0U;
+    /* 以当前 SysTick 毫秒数为基准，第一个状态（红亮）保持 500ms */
+    s_last_change = Board_GetTick();
+    LED_SetColor(s_led_states[0][0],
+                 s_led_states[0][1],
+                 s_led_states[0][2]);
+}
+
+/**
+  * @brief  停止循环并熄灭全部 RGB 灯（串口 '2'）
+  */
+void LED_Stop(void)
+{
+    s_led_running = 0U;
+    LED_Off();
+}
+
+/**
+  * @brief  K1：翻转启动 / 停止 500ms 红绿蓝亮灭循环
   */
 void LED_ToggleRun(void)
 {
     if (s_led_running)
     {
-        s_led_running = 0U;
-        LED_Off();
+        LED_Stop();
     }
     else
     {
-        s_led_running = 1U;
-        s_color_index = 0U;
-        s_last_change = Board_GetTick();
-        LED_SetColor(s_led_colors[0][0], s_led_colors[0][1], s_led_colors[0][2]);
+        LED_Start();
     }
 }
 
@@ -99,12 +123,14 @@ uint8_t LED_IsRunning(void)
 }
 
 /**
-  * @brief  LED 颜色节奏处理，需在主循环中持续调用
-  * @note   非阻塞：只在运行时判断时间是否到达，不占用 CPU 等待
+  * @brief  500ms 亮灭节奏处理，需在主循环中持续调用
+  * @note   非阻塞：基于 SysTick 1ms 时基做时间比较，不占用 CPU 等待；
+  *         时间戳按 500ms 整数倍推进，避免主循环繁忙造成相位漂移。
   */
 void LED_Process(void)
 {
     uint32_t now;
+    uint32_t elapsed;
 
     if (s_led_running == 0U)
     {
@@ -112,17 +138,23 @@ void LED_Process(void)
     }
 
     now = Board_GetTick();
-    if ((uint32_t)(now - s_last_change) >= LED_COLOR_PERIOD_MS)
-    {
-        s_last_change = now;
-        LED_SetColor(s_led_colors[s_color_index][0],
-                     s_led_colors[s_color_index][1],
-                     s_led_colors[s_color_index][2]);
+    elapsed = (uint32_t)(now - s_last_change);   /* 利用无符号减法自然处理 32 位溢出 */
 
-        s_color_index++;
-        if (s_color_index >= 7U)
+    if (elapsed >= LED_BLINK_PERIOD_MS)
+    {
+        /* 精确到 500ms 的整数倍，而不是从“检测时刻”重新计时 */
+        s_last_change += (elapsed / LED_BLINK_PERIOD_MS) * LED_BLINK_PERIOD_MS;
+
+        s_state_index++;
+        if (s_state_index >= LED_STATE_COUNT)
         {
-            s_color_index = 0U;
+            s_state_index = 0U;
         }
+
+        LED_SetColor(s_led_states[s_state_index][0],
+                     s_led_states[s_state_index][1],
+                     s_led_states[s_state_index][2]);
     }
 }
+
+/*********************************************END OF FILE**********************/

@@ -1,7 +1,7 @@
 # Compilation output directories
 /Output/
 /Listing/
-
+/.workbuddy/
 # Keil project files
 *.uvopt
 *.uvprojx

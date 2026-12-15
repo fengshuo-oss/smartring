@@ -15,7 +15,8 @@
  * 功能：
  *   1. USART1_SendString() / printf 向上位机发送反馈（printf 已重定向到串口）
  *   2. USART1_IRQHandler() 中断接收上位机字符，USART1_GetChar() 在主循环读取
- *   收发的数据统一使用 char 型（如 '1'、'L'、'?'）。
+ *   收发的数据统一使用 char 型。命令在 main.c 中解析：
+ *     '1' LED 亮  '2' LED 灭  '3' 蜂鸣器响  '4' 蜂鸣器灭  '?' 帮助
  */
 
 #define USART1_BAUDRATE    115200U
